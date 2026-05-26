@@ -1,0 +1,23 @@
+# Secrets
+.env
+
+# Local patient-profile storage (single-user JSON)
+data/
+
+# Python bytecode and build artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+*.egg
+build/
+dist/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# IDE / OS junk
+.idea/
+.vscode/
+.DS_Store

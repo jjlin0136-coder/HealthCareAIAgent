@@ -1,0 +1,144 @@
+{
+  "schema_version": 1,
+  "description": "Intake-gate regression fixtures. Each scenario sends `text` (plus optional `history` and `profile`) through ai_agent.intake.intake_check and asserts `answerable` matches `expected_answerable`. `history` is a list of OpenAI-style {role, content} dicts representing the prior conversation. `profile` is a sparse dict of PatientProfile fields that gets pre-seeded before the call.",
+  "scenarios": [
+    {
+      "name": "answerable_education_question",
+      "text": "What is GERD?",
+      "expected_answerable": true,
+      "tags": ["education"]
+    },
+    {
+      "name": "answerable_bmi_with_inputs",
+      "text": "What is my BMI if I'm 170 cm and 72 kg?",
+      "expected_answerable": true,
+      "tags": ["calculator"]
+    },
+    {
+      "name": "answerable_bp_with_inputs",
+      "text": "BP 146/92, what category am I in?",
+      "expected_answerable": true,
+      "tags": ["calculator"]
+    },
+    {
+      "name": "answerable_specific_symptom_set",
+      "text": "I've had a mild dry cough for one week, no fever, no shortness of breath. I'm 25-year-old female.",
+      "expected_answerable": true,
+      "tags": ["symptom-specific"]
+    },
+    {
+      "name": "answerable_demographic_only_fact_sharing",
+      "text": "I'm 25 years old, female, allergic to penicillin.",
+      "expected_answerable": true,
+      "tags": ["fact-sharing"]
+    },
+    {
+      "name": "answerable_drug_info_lookup",
+      "text": "Show me the FDA label for ibuprofen.",
+      "expected_answerable": true,
+      "tags": ["lookup"]
+    },
+    {
+      "name": "answerable_trials_lookup",
+      "text": "Are there clinical trials recruiting for type 2 diabetes?",
+      "expected_answerable": true,
+      "tags": ["lookup"]
+    },
+    {
+      "name": "answerable_provider_with_zip",
+      "text": "Find me a cardiologist near ZIP 10583.",
+      "expected_answerable": true,
+      "tags": ["lookup"]
+    },
+    {
+      "name": "answerable_screening_when_profile_complete",
+      "text": "What screenings should I be getting?",
+      "profile": {"age": 50, "sex": "female"},
+      "expected_answerable": true,
+      "tags": ["profile-aware"]
+    },
+    {
+      "name": "answerable_self_sufficient_screening",
+      "text": "I'm a 35 year old woman, what screenings should I get?",
+      "expected_answerable": true,
+      "tags": ["self-sufficient", "deterministic-bypass"]
+    },
+    {
+      "name": "answerable_self_sufficient_vaccines",
+      "text": "I am 62, male — what vaccines do I need?",
+      "expected_answerable": true,
+      "tags": ["self-sufficient", "deterministic-bypass"]
+    },
+    {
+      "name": "answerable_provider_with_inline_zip_no_keyword",
+      "text": "Provide a list of pediatricians near 10583",
+      "expected_answerable": true,
+      "tags": ["zip-in-message", "deterministic-bypass"]
+    },
+    {
+      "name": "answerable_vaccine_when_profile_complete",
+      "text": "What adult vaccines do I need?",
+      "profile": {"age": 65, "sex": "female"},
+      "expected_answerable": true,
+      "tags": ["profile-aware"]
+    },
+    {
+      "name": "answerable_clarifier_reply_zip",
+      "text": "10583",
+      "history": [
+        {"role": "user", "content": "Find me a cardiologist."},
+        {"role": "assistant", "content": "Before I can help, I need a bit more information:\n\n- What ZIP code or city should I search near?"}
+      ],
+      "expected_answerable": true,
+      "tags": ["clarifier-reply", "deterministic-bypass"]
+    },
+    {
+      "name": "answerable_clarifier_reply_demographic",
+      "text": "I'm a 35 year old woman.",
+      "history": [
+        {"role": "user", "content": "What screenings should I be getting?"},
+        {"role": "assistant", "content": "Before I can help, I need a bit more information:\n\n- What is your age?\n- What is your sex (male or female)?"}
+      ],
+      "expected_answerable": true,
+      "tags": ["clarifier-reply", "deterministic-bypass"]
+    },
+    {
+      "name": "answerable_clarifier_reply_yesno",
+      "text": "yes",
+      "history": [
+        {"role": "user", "content": "I take warfarin."},
+        {"role": "assistant", "content": "Got it — do you also take any over-the-counter NSAIDs like ibuprofen?"}
+      ],
+      "expected_answerable": true,
+      "tags": ["clarifier-reply", "deterministic-bypass"]
+    },
+    {
+      "name": "gate_vague_symptom",
+      "text": "I have abdominal pain.",
+      "expected_answerable": false,
+      "expected_question_hints": ["how long", "severity", "associated"],
+      "tags": ["symptom-vague"]
+    },
+    {
+      "name": "gate_screening_no_profile",
+      "text": "What screenings should I be getting?",
+      "expected_answerable": false,
+      "expected_question_hints": ["age", "sex"],
+      "tags": ["personalized-recs"]
+    },
+    {
+      "name": "gate_vaccine_no_profile",
+      "text": "What vaccines should I get?",
+      "expected_answerable": false,
+      "expected_question_hints": ["age"],
+      "tags": ["personalized-recs"]
+    },
+    {
+      "name": "gate_provider_no_location",
+      "text": "Find me a cardiologist.",
+      "expected_answerable": false,
+      "expected_question_hints": ["zip", "city", "location"],
+      "tags": ["lookup-needs-location"]
+    }
+  ]
+}
