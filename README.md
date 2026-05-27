@@ -44,17 +44,36 @@ export MEDREASON_MODEL="openai:gpt-4o"                # requires OPENAI_API_KEY
 export MEDREASON_TRIAGE_MODEL="ollama:llama3.2:3b"    # faster triage/intake
 ```
 
+## Architecture
+
+```mermaid
+flowchart TD
+    U[User message] --> T{Safety triage}
+    T -->|emergency| E[Escalate · short-circuit]
+    T -->|urgent / routine / unknown| D[Pre-save demographics<br/>age, sex from message]
+    D --> I{Intake gate}
+    I -->|missing context| Q[Return clarifying questions]
+    I -->|answerable| PF[Pre-fetch pipeline<br/>condition_suggest · bmi_calc · drug_info]
+    PF --> R[ReAct loop<br/>Thought → Action → Observation]
+    R --> A[Reply + reasoning trace]
+```
+
+Each gate is small, individually testable, and replaceable. Pre-fetches run only on confident triggers and seed the ReAct trace with synthetic steps so the user-visible reasoning stays honest about who made the call.
+
 ## What's where
 
 | File | Purpose |
 |---|---|
-| `agent.py` | orchestrates a chat turn (triage → intake → ReAct loop) |
+| `agent.py` | orchestrates a chat turn (triage → intake → pre-fetch → ReAct loop) |
 | `safety_triage.py` | LLM + keyword classifier for emergency / urgent / routine |
 | `intake.py` | decides if enough context exists; asks follow-ups if not |
+| `prefetch.py` | deterministic shortcuts for tools small models call unreliably (condition_suggest, bmi_calc, drug_info) |
 | `react.py` | explicit Thought → Action → Observation loop with trace |
 | `tools.py` | callable tools the agent invokes (calculators + APIs + retrieval) |
 | `medline.py` | BM25 retrieval over MedlinePlus topics |
 | `patient_profile.py` | persistent patient profile (local JSON) |
+| `summary.py` | session-recap markdown generator |
+| `care_plan.py` | forward-looking care-plan markdown generator |
 | `ui.py` | Gradio chat UI mounted on FastAPI |
 
 ## Disclaimer
