@@ -241,6 +241,189 @@ def _filter_redundant_questions(questions: list[str], text: str) -> list[str]:
     return out
 
 
+# ---------- red-flag screening (fourth intake category) ---------------------
+# For high-stakes chief complaints, we ask red-flag screening questions even
+# when the message already contains duration / severity / demographics. The
+# point is to surface time-sensitive risks (anaphylaxis, SAH, stroke, ACS,
+# acute abdomen) before answering. A keyword in the message triggers a fixed
+# set of questions; redundant questions whose answer is already in the
+# message are filtered out using simple substring rule-outs.
+#
+# Each entry maps a chief-complaint keyword to a list of
+# (question, [rule_out_substrings]) tuples. A rule_out hit on any of the
+# substrings means the user has already addressed that red flag — we skip
+# the question.
+
+REDFLAG_SCREENS: dict[str, list[tuple[str, list[str]]]] = {
+    "hives": [
+        ("Any swelling of the face, lips, or tongue?",
+         ["no swelling", "no facial swelling", "without swelling", "no lip", "no tongue"]),
+        ("Any trouble breathing, throat tightness, or wheezing?",
+         ["no trouble breathing", "breathing is fine", "no wheezing", "no throat"]),
+        ("Any dizziness, fainting, or vomiting?",
+         ["no dizziness", "no fainting", "no vomiting", "not dizzy"]),
+    ],
+    "rash": [
+        ("Any swelling of the face, lips, or tongue?",
+         ["no swelling", "no facial swelling"]),
+        ("Is the rash spreading rapidly or covering a large area?",
+         ["not spreading", "small area", "localized"]),
+        ("Any fever along with the rash?",
+         ["no fever", "without fever", "afebrile"]),
+    ],
+    "headache": [
+        ("Did the headache come on suddenly (within a minute)?",
+         ["gradual", "slow onset", "came on slowly"]),
+        ("Is this the worst headache of your life or different from your usual?",
+         ["usual headache", "same as before", "my normal", "typical"]),
+        ("Any vision changes, weakness, numbness, or trouble speaking?",
+         ["no vision", "no weakness", "no numbness", "no speech", "vision is fine"]),
+    ],
+    "chest pain": [
+        ("Does the discomfort radiate to your arm, jaw, or back?",
+         ["no radiation", "doesn't radiate", "stays in"]),
+        ("Any sweating, nausea, or shortness of breath with it?",
+         ["no sweating", "no nausea", "no shortness", "breathing is fine"]),
+        ("Did it come on with exertion or at rest?",
+         ["with exertion", "while resting", "at rest"]),
+    ],
+    "chest pressure": [
+        ("Does the pressure radiate to your arm, jaw, or back?",
+         ["no radiation", "doesn't radiate"]),
+        ("Any sweating, nausea, or shortness of breath with it?",
+         ["no sweating", "no nausea", "no shortness"]),
+    ],
+    "chest tightness": [
+        ("Any shortness of breath or sweating with it?",
+         ["no shortness", "no sweating"]),
+        ("Does it radiate to your arm, jaw, or back?",
+         ["no radiation", "doesn't radiate"]),
+    ],
+    "breathing difficulty": [
+        ("Are you able to speak in full sentences?",
+         ["full sentences", "speak normally"]),
+        ("Any blue lips or fingertips, chest pain, or confusion?",
+         ["no blue", "no chest pain", "not confused"]),
+        ("How does your rescue inhaler respond (if you use one)?",
+         ["inhaler helped", "inhaler not helping", "no inhaler"]),
+    ],
+    "shortness of breath": [
+        ("Any chest pain, blue lips, or confusion?",
+         ["no chest pain", "no blue", "not confused"]),
+        ("Did it start suddenly?",
+         ["gradual", "slow onset"]),
+    ],
+    "abdominal pain": [
+        ("Did the pain come on suddenly and severely?",
+         ["gradual", "mild onset", "came on slowly"]),
+        ("Any blood in stool or vomit, or vomiting that won't stop?",
+         ["no blood", "no vomiting"]),
+        ("Any fever, or for those who could be pregnant: any chance of pregnancy?",
+         ["no fever", "not pregnant", "afebrile"]),
+    ],
+    "dizziness": [
+        ("Any weakness, numbness on one side, slurred speech, or trouble seeing?",
+         ["no weakness", "no numbness", "no speech", "vision is fine"]),
+        ("Did you faint or lose consciousness?",
+         ["didn't faint", "no fainting", "did not lose"]),
+        ("Any chest pain or palpitations with the dizziness?",
+         ["no chest pain", "no palpitation"]),
+    ],
+    "blurred vision": [
+        ("Did it come on suddenly?",
+         ["gradual", "slowly", "over weeks"]),
+        ("Any flashes of light, floaters, or curtain-like loss of vision?",
+         ["no flashes", "no floaters", "no curtain"]),
+        ("Any one-sided weakness, numbness, or trouble speaking?",
+         ["no weakness", "no numbness", "no speech"]),
+    ],
+}
+
+
+_NEGATION_TOKENS = {
+    "no", "not", "without", "don't", "doesn't", "didn't", "haven't",
+    "hasn't", "isn't", "aren't", "wasn't", "weren't", "never",
+}
+# Tokens that, if they appear between the negation and the keyword, cancel
+# the negation — "no fever but I have chest pain" should still trigger.
+_NEGATION_CANCELLERS = {"but", "however", "actually", "though", "yet"}
+
+
+def keyword_present_unnegated(keyword: str, lowered_text: str) -> bool:
+    """
+    True if `keyword` appears in `lowered_text` at least once WITHOUT being
+    in scope of a negation. Walks all occurrences so we catch cases like
+    "no fever but I have chest pain" (second mention isn't negated).
+
+    Negation scope is approximated as: a negation token within the 5 words
+    immediately preceding the keyword, with no cancelling token ("but",
+    "however") intervening between the negation and the keyword.
+
+    Examples handled correctly:
+      "I have chest pain"                              → True
+      "I have no chest pain"                           → False
+      "I don't have any chest pain"                    → False
+      "no fever but I have chest pain"                 → True
+      "no shortness of breath but I have chest pain"   → True (chest pain ungatewd)
+    """
+    start = 0
+    while True:
+        idx = lowered_text.find(keyword, start)
+        if idx < 0:
+            return False
+        # Tokenize the preceding 60 chars and inspect the last few tokens.
+        pre_text = lowered_text[max(0, idx - 60):idx]
+        # Simple tokenization on non-word chars + apostrophes preserved.
+        tokens = [t for t in re.split(r"[^a-z']+", pre_text) if t]
+        recent = tokens[-5:]  # last 5 words before the keyword
+        # Negation must appear AND no canceller after it.
+        negated = False
+        for j, tok in enumerate(recent):
+            if tok in _NEGATION_TOKENS:
+                # Check if a canceller appears between this negation and the
+                # keyword position.
+                if not any(t in _NEGATION_CANCELLERS for t in recent[j + 1:]):
+                    negated = True
+                    break
+        if not negated:
+            return True
+        start = idx + len(keyword)
+
+
+def redflag_screen(message: str) -> list[str]:
+    """
+    Return red-flag screening questions for any high-stakes chief complaint
+    detected in the user's message, with questions whose answer is already
+    in the message filtered out. Capped at 3 across all matched complaints —
+    we prioritize highest-yield safety over completeness.
+
+    Returns an empty list when no chief-complaint keyword matches or when
+    every applicable red-flag question is already addressed.
+
+    Text match is case-insensitive substring with negation awareness: a
+    keyword immediately preceded by 'no ', 'not ', 'without ', etc. doesn't
+    trigger the screen (e.g., 'no shortness of breath' is a rule-OUT, not a
+    chief complaint). We DON'T require the message to be first-person —
+    'my son has hives' matches just like 'I have hives,' because the
+    red-flag screen is about the symptom, not the speaker.
+    """
+    if not message:
+        return []
+    low = message.lower()
+    out: list[str] = []
+    for keyword, questions in REDFLAG_SCREENS.items():
+        if not keyword_present_unnegated(keyword, low):
+            continue
+        for question, rule_out_patterns in questions:
+            if any(p in low for p in rule_out_patterns):
+                continue
+            if question not in out:
+                out.append(question)
+            if len(out) >= 3:
+                return out
+    return out
+
+
 # ---------- symptom-shaped message detection --------------------------------
 # Used by agent.run_turn to decide whether to pre-call condition_suggest and
 # inject MedlinePlus matches into the user-context block. Errs toward
@@ -320,13 +503,21 @@ def looks_like_symptom_message(text: str, recent_history_text: str = "") -> bool
 def extract_chief_complaint(text: str) -> str | None:
     """
     Pull a likely chief-complaint string from the message — the first symptom
-    word found, expanded slightly with context. Returns None if no symptom
-    word is present. Used as the input to condition_suggest's chief_complaint
-    argument when we pre-call it.
+    word found that is NOT immediately preceded by a negation marker.
+    Returns None if every symptom-word occurrence is negated (e.g., a
+    rule-out reply like "no dizziness, no chest pain, no fever") or no
+    symptom word appears at all.
+
+    Negation-awareness matters because the condition_suggest pre-fetch
+    falls back to `recent_history_text` when this returns None. On turn 2
+    of a gated conversation (the user replying "no swelling, no
+    dizziness, no fever" to red-flag screening), we WANT to fall back so
+    pre-fetch uses the original chief complaint from history rather than
+    picking a negated symptom out of the rule-out reply.
     """
     t = (text or "").lower()
     for w in _SYMPTOM_WORDS:
-        if w in t:
+        if keyword_present_unnegated(w, t):
             return w
     return None
 
@@ -411,14 +602,23 @@ def _message_is_self_sufficient(text: str) -> bool:
 
 def _looks_like_clarifier_answer(text: str) -> bool:
     """
-    True iff the message is short and matches a clarifier-answer shape:
+    True iff the message looks like a reply to a clarifier question:
     a ZIP, an age phrase, a bare small number, a sex statement, yes/no, a BP
-    reading, or a short demographic line. We only short-circuit when the
-    message is reasonably small — long messages may carry new content the
-    intake gate should still evaluate.
+    reading, a short demographic line, OR a multi-rule-out reply (typical
+    response to red-flag screening: "no swelling, no breathing trouble, no
+    dizziness"). We accept longer messages for the rule-out shape because
+    answering 3 red-flag questions naturally produces multi-clause text.
     """
     stripped = text.strip()
-    if not stripped or len(stripped) > 120:
+    if not stripped:
+        return False
+    # Multi-rule-out: 2+ "no X" phrases. Typical follow-up to a red-flag
+    # screen. We allow up to 250 chars here (vs. 120 for other shapes)
+    # because three rule-outs strung together legitimately run long.
+    no_count = len(re.findall(r"\bno\b", stripped, re.IGNORECASE))
+    if no_count >= 2 and len(stripped) <= 250:
+        return True
+    if len(stripped) > 120:
         return False
     if _YES_NO_RE.match(stripped):
         return True
@@ -555,6 +755,37 @@ def _format_history_for_check(history: list, current: str) -> str:
     return "\n".join(lines)
 
 
+def _apply_redflag_override(result: dict, text: str) -> dict:
+    """
+    After any path produces an intake result, see if the message hits a
+    high-stakes chief complaint that warrants red-flag screening. If so,
+    prepend the screening questions and force answerable=False — even when
+    the LLM (or a deterministic bypass) said the message was answerable.
+    The point is to surface time-sensitive risks before the answering path
+    runs, regardless of whether basic context is present.
+
+    A no-op when redflag_screen returns no questions.
+    """
+    rf = redflag_screen(text)
+    if not rf:
+        return result
+    # Combine red-flag questions with any LLM-generated questions, but red
+    # flags come first and the total is capped at 3.
+    combined = list(rf)
+    for q in result.get("questions", []):
+        if q not in combined:
+            combined.append(q)
+        if len(combined) >= 3:
+            break
+    logger.info(f"[INTAKE] red-flag screen fired with {len(rf)} questions; "
+                f"overriding answerable=false")
+    return {
+        "answerable": False,
+        "missing": list(set(result.get("missing", []) + ["red_flag_screen"])),
+        "questions": combined[:3],
+    }
+
+
 def intake_check(
     text: str,
     client: Any,
@@ -576,6 +807,9 @@ def intake_check(
     # looks like a typical clarifier answer, skip the LLM call and force
     # answerable=true. Saves a round-trip and prevents the "ask again loop"
     # failure mode when the small triage model second-guesses itself.
+    # Red-flag screening is intentionally skipped here — if the user is
+    # answering a clarifier, they're already past the gate; re-firing it
+    # would loop.
     if _prior_was_clarifier(history) and _looks_like_clarifier_answer(text):
         logger.info("[INTAKE] deterministic bypass: clarifier-answer shape")
         return {"answerable": True, "missing": [], "questions": []}
@@ -588,7 +822,8 @@ def intake_check(
     # "you-just-told-me-but-I-asked-again" failure mode.
     if _message_is_self_sufficient(text):
         logger.info("[INTAKE] deterministic bypass: message carries age + sex")
-        return {"answerable": True, "missing": [], "questions": []}
+        return _apply_redflag_override(
+            {"answerable": True, "missing": [], "questions": []}, text)
 
     # ---- deterministic shortcut: ZIP-in-message --------------------------
     # The intake LLM occasionally fails to spot a 5-digit ZIP and asks the
@@ -598,7 +833,8 @@ def intake_check(
     # for a location.
     if _message_has_zip(text):
         logger.info("[INTAKE] deterministic bypass: message contains a ZIP code")
-        return {"answerable": True, "missing": [], "questions": []}
+        return _apply_redflag_override(
+            {"answerable": True, "missing": [], "questions": []}, text)
 
     convo = _format_history_for_check(history or [], text)
     profile_block = (profile_summary or "(no profile information stored yet)").strip()
@@ -637,9 +873,14 @@ def intake_check(
             "missing": data.get("missing", []),
             "questions": filtered,
         }
+        # Final pass: even if the LLM said answerable=true, a high-stakes
+        # chief complaint forces red-flag screening to fire. This is the
+        # fourth intake category.
+        result = _apply_redflag_override(result, text)
         logger.info(f"[INTAKE] answerable={result['answerable']} "
                     f"questions={result['questions']}")
         return result
     except Exception as e:
         logger.warning(f"[INTAKE] failed, defaulting to answerable: {e}")
-        return {"answerable": True, "missing": [], "questions": []}
+        return _apply_redflag_override(
+            {"answerable": True, "missing": [], "questions": []}, text)

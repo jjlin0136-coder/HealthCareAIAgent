@@ -28,6 +28,8 @@ import json
 import logging
 from typing import Any
 
+from ai_agent.intake import keyword_present_unnegated
+
 logger = logging.getLogger(__name__)
 
 # Keep the keyword list — but use it only as a guaranteed-escalate backstop,
@@ -109,13 +111,18 @@ def _llm_triage(text: str, client: Any, model: str) -> dict:
 
 def _keyword_backstop(text: str) -> bool:
     """
-    True if any hard red flag matches. Tolerant to minor punctuation:
-    'I cant breathe' (no apostrophe) is treated the same as "I can't breathe".
+    True if any hard red flag matches in a non-negated context. Tolerant to
+    minor punctuation: 'I cant breathe' (no apostrophe) is treated the same
+    as "I can't breathe". Critically, also negation-aware via the shared
+    `keyword_present_unnegated` helper — "no trouble breathing" must NOT
+    fire the emergency banner. Without that, the simulated rule-out reply
+    we send on turn 2 of dataset eval ("no trouble breathing, no chest
+    pain, no fever, no blood") would re-trigger the emergency banner and
+    blow up every gated row's answer.
     """
-    t = text.lower()
-    # Drop apostrophes so cant ~ can't, wont ~ won't, etc.
-    t = t.replace("’", "'").replace("'", "")
-    return any(term.replace("'", "") in t for term in HARD_REDFLAGS)
+    t = text.lower().replace("’", "'").replace("'", "")
+    return any(keyword_present_unnegated(term.replace("'", ""), t)
+               for term in HARD_REDFLAGS)
 
 
 EMERGENCY_MSG = (

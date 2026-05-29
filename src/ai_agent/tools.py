@@ -1022,6 +1022,36 @@ def condition_suggest(
         logger.warning(f"[TOOL] condition_suggest failed: {e}")
         return {"error": f"{type(e).__name__}: {e}", "query": query, "matches": []}
 
+    # Title-relevance filter — drop matches whose title shares zero non-
+    # stopword tokens with the chief complaint. Without this, BM25 noise
+    # from the topic body text can pull wildly off-topic results to the
+    # top (e.g., 'Testicular Disorders' returned for chief_complaint=
+    # 'back pain' because the body text mentions back-related anatomy).
+    # We require at least one meaningful token overlap between the chief
+    # complaint and the match title — if zero overlap, the match is
+    # almost certainly noise and we'd rather surface fewer-but-relevant
+    # results than pad with irrelevant ones.
+    _CC_STOPWORDS = {
+        "a", "an", "the", "and", "or", "of", "in", "on", "with", "to",
+        "is", "are", "for", "my", "i", "have", "has",
+    }
+    cc_tokens = {
+        t for t in chief_complaint.lower().split()
+        if t and t not in _CC_STOPWORDS and len(t) >= 3
+    }
+    if cc_tokens:
+        before = len(matches)
+        matches = [
+            m for m in matches
+            if any(t in (m.get("title", "") or "").lower() for t in cc_tokens)
+        ]
+        dropped = before - len(matches)
+        if dropped:
+            logger.info(
+                f"[TOOL] condition_suggest dropped {dropped} title-irrelevant "
+                f"matches for chief_complaint={chief_complaint!r}"
+            )
+
     # Tag each match with a triage category so the agent can communicate
     # likelihood band, not just rank. 'common' matches should be presented
     # first in patient-friendly language; 'cant_miss' matches should always

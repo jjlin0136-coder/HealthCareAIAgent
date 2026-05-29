@@ -116,7 +116,7 @@
       "name": "gate_vague_symptom",
       "text": "I have abdominal pain.",
       "expected_answerable": false,
-      "expected_question_hints": ["how long", "severity", "associated"],
+      "expected_question_hints": ["how long", "severity", "associated", "sudden", "blood", "fever", "pregnant"],
       "tags": ["symptom-vague"]
     },
     {

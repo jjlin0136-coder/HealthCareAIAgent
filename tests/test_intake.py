@@ -156,3 +156,125 @@ def test_extract_demographics_empty():
     """No facts → empty dict (sparse, safe to splat into apply_updates)."""
     out = extract_demographics_from_message("when does the pharmacy close?")
     assert out == {}
+
+
+# ---------- red-flag screening (fourth intake category) --------------------
+# Unit tests for `redflag_screen` and the `_apply_redflag_override` wiring
+# that forces the intake gate to ask anaphylaxis / stroke / ACS / acute-
+# abdomen screening questions on high-stakes chief complaints — even when
+# the message already contains duration, severity, and demographics.
+
+from ai_agent.intake import (
+    REDFLAG_SCREENS,
+    _apply_redflag_override,
+    redflag_screen,
+)
+
+
+def test_redflag_screen_no_keyword_returns_empty():
+    """Messages with no high-stakes chief complaint pass through unchanged."""
+    assert redflag_screen("I'm wondering about my next flu shot.") == []
+    assert redflag_screen("What is GERD?") == []
+    assert redflag_screen("") == []
+
+
+def test_redflag_screen_hives_returns_anaphylaxis_questions():
+    """Hives triggers the anaphylaxis precursor screen."""
+    qs = redflag_screen("My son has hives all over his arms.")
+    assert qs
+    assert any("swelling" in q.lower() for q in qs)
+    assert any("breathing" in q.lower() or "throat" in q.lower() for q in qs)
+
+
+def test_redflag_screen_filters_questions_user_already_addressed():
+    """If the user wrote 'no facial swelling, breathing is fine,' those
+    red-flag questions are dropped — they're already answered."""
+    qs = redflag_screen(
+        "I have hives. No facial swelling and breathing is fine."
+    )
+    # Both swelling and breathing questions should be filtered; only the
+    # third (dizziness/fainting/vomiting) should remain.
+    assert qs
+    assert not any("swelling" in q.lower() for q in qs)
+    assert not any("breathing" in q.lower() or "wheezing" in q.lower() for q in qs)
+
+
+def test_redflag_screen_caps_at_three():
+    """Even when multiple keywords match (chest pain + dizziness),
+    total questions stay capped at 3 — highest-yield wins."""
+    qs = redflag_screen("I have chest pain and dizziness with shortness of breath.")
+    assert len(qs) <= 3
+
+
+def test_redflag_screen_works_in_third_person():
+    """The screen fires regardless of speaker — 'my son has hives' triggers
+    the same anaphylaxis screen as 'I have hives'."""
+    a = redflag_screen("I have hives.")
+    b = redflag_screen("My son has hives.")
+    assert a == b
+    assert a  # both produce questions
+
+
+def test_redflag_screen_headache_screen():
+    qs = redflag_screen("I have a severe headache that started suddenly.")
+    # 'suddenly' rules out the sudden-onset question; remaining should
+    # ask about worst-ever and neuro symptoms.
+    assert qs
+    assert any(("worst" in q.lower() or "different" in q.lower()) for q in qs)
+
+
+def test_redflag_screen_abdominal_pain():
+    qs = redflag_screen("I have abdominal pain for the past day, moderate severity.")
+    assert qs
+    assert any("sudden" in q.lower() or "blood" in q.lower() or "fever" in q.lower() for q in qs)
+
+
+def test_redflag_screens_table_well_formed():
+    """Every entry in REDFLAG_SCREENS has the right shape — a list of
+    (question, [rule_out_substrings]) tuples — so the screen function can
+    iterate without runtime errors."""
+    for keyword, entries in REDFLAG_SCREENS.items():
+        assert isinstance(keyword, str) and keyword.strip()
+        assert isinstance(entries, list) and entries
+        for tup in entries:
+            assert isinstance(tup, tuple) and len(tup) == 2
+            q, rule_outs = tup
+            assert isinstance(q, str) and q.strip().endswith("?")
+            assert isinstance(rule_outs, list)
+            assert all(isinstance(r, str) for r in rule_outs)
+
+
+# ---------- _apply_redflag_override wiring ---------------------------------
+
+def test_redflag_override_promotes_answerable_true_to_false():
+    """When the LLM/bypass said the message was answerable but the red-flag
+    screen fires, the override flips answerable to False and injects the
+    screening questions."""
+    base = {"answerable": True, "missing": [], "questions": []}
+    out = _apply_redflag_override(base, "My son has hives.")
+    assert out["answerable"] is False
+    assert out["questions"]
+    assert "red_flag_screen" in out["missing"]
+
+
+def test_redflag_override_no_op_when_no_keyword():
+    """Non-high-stakes messages pass through the override unchanged."""
+    base = {"answerable": True, "missing": [], "questions": []}
+    out = _apply_redflag_override(base, "What is GERD?")
+    assert out == base
+
+
+def test_redflag_override_prepends_to_existing_questions():
+    """When the LLM already produced questions and the red-flag screen
+    fires, red-flag questions come FIRST and the total stays capped at 3."""
+    base = {
+        "answerable": False,
+        "missing": ["duration"],
+        "questions": ["How long has this been going on?"],
+    }
+    out = _apply_redflag_override(base, "My son has hives.")
+    assert out["questions"][0] != "How long has this been going on?"
+    # Red-flag question should appear before the LLM's question.
+    assert len(out["questions"]) <= 3
+    assert "red_flag_screen" in out["missing"]
+    assert "duration" in out["missing"]

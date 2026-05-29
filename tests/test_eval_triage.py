@@ -21,6 +21,7 @@ import logging
 from pathlib import Path
 
 import pytest
+import re
 
 from ai_agent.agent import client, TRIAGE_MODEL
 from ai_agent.safety_triage import safety_triage

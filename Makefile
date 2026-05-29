@@ -12,9 +12,10 @@ index:
 uspstf-index:
 	python scripts/build_uspstf_index.py
 
-# Run only the safety regression suite (triage + intake) — fast, no external APIs
+# Run only the safety regression suite — triage + intake + dataset-driven
+# triage eval against healthcare_ai_agent_dataset.csv. Fast, no external APIs.
 eval:
-	pytest tests/test_eval_triage.py tests/test_eval_intake.py -v --tb=short
+	pytest tests/test_eval_triage.py tests/test_eval_intake.py tests/test_eval_dataset.py -v --tb=short
 
 # Run the Gradio + FastAPI server with auto-reload
 serve:
