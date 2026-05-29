@@ -401,8 +401,19 @@ def run_turn(
     # results into the user message + seed the ReAct trace. Small models are
     # unreliable about following the "always call <tool> first" system rules,
     # so we don't depend on them.
+    #
+    # IMPORTANT: filter recent_history_text to USER messages only. Every
+    # assistant reply carries the DISCLAIMER prefix, which itself contains
+    # the literal phrase "chest pain" ("if you have severe or worsening
+    # symptoms, chest pain, trouble breathing…"). If assistant messages
+    # were included, `extract_chief_complaint` would find "pain" in the
+    # disclaimer on every turn ≥ 2 and the pre-fetch would call
+    # condition_suggest with chief_complaint='pain' regardless of the
+    # actual complaint. The user's words are what describe the symptom;
+    # the assistant's are boilerplate + clarifier questions.
     recent_history_text = " ".join(
         str(m.get("content", "")) for m in (history or [])[-4:]
+        if m.get("role") == "user"
     )
     prefetch = run_prefetches(req, profile, recent_history_text)
 
