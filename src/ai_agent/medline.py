@@ -59,6 +59,25 @@ class MedlineRetriever:
         self._bm25 = payload["bm25"]
         logger.info(f"[MEDLINE] loaded {len(self._docs):,} topics")
 
+    # Topics that BM25 ranks too aggressively because their summary text
+    # mentions a long list of overlapping symptoms (fatigue, pain, sleep
+    # issues, brain fog, ...). Each entry maps a topic-title substring
+    # (lowercased) to the set of query tokens that MUST be present for the
+    # topic to survive the post-rank filter. Without any of those tokens
+    # in the query, the topic is dropped — it's almost certainly being
+    # returned on a noise match.
+    _OVER_FIRING_REQUIRED_TOKENS: dict[str, set[str]] = {
+        # ME/CFS dominates any fatigue-adjacent query. Only keep when the
+        # user actually describes post-exertional malaise / unrefreshing
+        # sleep / a long-standing fatigue picture.
+        "myalgic": {"chronic", "fatigue", "post-exertional", "exertional",
+                    "months", "years", "unrefreshing", "cfs"},
+        "chronic fatigue syndrome": {"chronic", "fatigue", "post-exertional",
+                                     "exertional", "months", "years",
+                                     "unrefreshing", "cfs"},
+    }
+
+
     def retrieve(self, query: str, top_k: int = 5,
                  chief_complaint: str | None = None) -> list[dict]:
         """
@@ -107,6 +126,20 @@ class MedlineRetriever:
             return base + overlap * 0.15 * top_base
 
         cand_idx.sort(key=boosted_score, reverse=True)
+
+        # Drop topics that are on the over-firing list UNLESS the query
+        # contains at least one of the topic's required tokens. This
+        # specifically suppresses ME/CFS from any fatigue-adjacent query
+        # where the user hasn't described the chronic / post-exertional
+        # pattern that actually distinguishes it.
+        query_tokens = set(tokens)
+        def _is_over_firing_noise(doc_idx: int) -> bool:
+            title_low = self._docs[doc_idx]["title"].lower()
+            for needle, required in self._OVER_FIRING_REQUIRED_TOKENS.items():
+                if needle in title_low and not (query_tokens & required):
+                    return True
+            return False
+        cand_idx = [i for i in cand_idx if not _is_over_firing_noise(i)]
 
         results = []
         for i in cand_idx[:top_k]:

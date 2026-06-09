@@ -56,7 +56,7 @@ from ai_agent.agent import run_turn
 logger = logging.getLogger(__name__)
 
 
-DATASET_PATH = Path(__file__).resolve().parent.parent / "healthcare_ai_agent_dataset.csv"
+DATASET_PATH = Path(__file__).resolve().parent / "fixtures" / "healthcare_ai_agent_dataset.csv"
 
 
 # ---- message synthesis from a row's columns --------------------------------

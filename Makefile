@@ -1,4 +1,4 @@
-.PHONY: install index uspstf-index serve test test-unit test-fast eval clean
+.PHONY: install index uspstf-index agentclinic-cases agentclinic-eval serve test test-unit test-integration eval clean
 
 # One-time install (editable + test extras)
 install:
@@ -12,26 +12,36 @@ index:
 uspstf-index:
 	python scripts/build_uspstf_index.py
 
+# Fetch + normalize the AgentClinic case data into data/agentclinic_cases.json.
+# Cases derive from MedQA so we don't commit them — re-run this as needed.
+agentclinic-cases:
+	python scripts/fetch_agentclinic_cases.py --dataset MedQA --limit 100
+
+# Run the AgentClinic eval. Requires data/agentclinic_cases.json (run
+# `make agentclinic-cases` first) and the local Ollama / configured model.
+agentclinic-eval:
+	pytest tests/eval/test_eval_agentclinic.py -v --tb=short
+
 # Run only the safety regression suite — triage + intake + dataset-driven
 # triage eval against healthcare_ai_agent_dataset.csv. Fast, no external APIs.
 eval:
-	pytest tests/test_eval_triage.py tests/test_eval_intake.py tests/test_eval_dataset.py -v --tb=short
+	pytest tests/eval/ -v --tb=short -k "not agentclinic"
 
 # Run the Gradio + FastAPI server with auto-reload
 serve:
 	uvicorn ai_agent.ui:app --reload
 
-# Run the full eval suite (includes MedlinePlus case if index is built)
+# Run unit + integration tests (no evals)
 test:
-	pytest tests/ -v --tb=short
+	pytest tests/unit/ tests/integration/ -v --tb=short
 
 # Fast layer only — pure-function unit tests, no LLM, runs in under a second
 test-unit:
-	pytest tests/ -m unit -v
+	pytest tests/unit/ -v --tb=short
 
-# Skip the MedlinePlus case explicitly — useful before index is built
-test-fast:
-	pytest tests/ -v --tb=short -k "not condition_suggest_grounded"
+# Integration tests only — hits the real agent with canned cases
+test-integration:
+	pytest tests/integration/ -v --tb=short
 
 # Remove caches and the local profile state
 clean:
