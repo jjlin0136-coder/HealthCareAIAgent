@@ -20,7 +20,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest"]
+test = ["pytest", "tqdm"]
 
 [tool.pytest.ini_options]
 markers = [

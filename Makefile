@@ -20,7 +20,7 @@ agentclinic-cases:
 # Run the AgentClinic eval. Requires data/agentclinic_cases.json (run
 # `make agentclinic-cases` first) and the local Ollama / configured model.
 agentclinic-eval:
-	pytest tests/eval/test_eval_agentclinic.py -v --tb=short
+	python -m pytest tests/eval/test_eval_agentclinic.py -s -q --tb=short
 
 # Run only the safety regression suite — triage + intake + dataset-driven
 # triage eval against healthcare_ai_agent_dataset.csv. Fast, no external APIs.
