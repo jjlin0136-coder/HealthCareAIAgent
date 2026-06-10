@@ -25,7 +25,7 @@ agentclinic-eval:
 # Run only the safety regression suite — triage + intake + dataset-driven
 # triage eval against healthcare_ai_agent_dataset.csv. Fast, no external APIs.
 eval:
-	pytest tests/eval/ -v --tb=short -k "not agentclinic"
+	python -m pytest tests/eval/ -v --tb=short -k "not agentclinic"
 
 # Run the Gradio + FastAPI server with auto-reload
 serve:
@@ -33,15 +33,15 @@ serve:
 
 # Run unit + integration tests (no evals)
 test:
-	pytest tests/unit/ tests/integration/ -v --tb=short
+	python -m pytest tests/unit/ tests/integration/ -v --tb=short
 
 # Fast layer only — pure-function unit tests, no LLM, runs in under a second
 test-unit:
-	pytest tests/unit/ -v --tb=short
+	python -m pytest tests/unit/ -v --tb=short
 
 # Integration tests only — hits the real agent with canned cases
 test-integration:
-	pytest tests/integration/ -v --tb=short
+	python -m pytest tests/integration/ -v --tb=short
 
 # Remove caches and the local profile state
 clean:

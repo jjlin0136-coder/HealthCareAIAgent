@@ -23,13 +23,16 @@ from dataclasses import dataclass, field
 from ai_agent.intake import extract_chief_complaint, looks_like_symptom_message
 from ai_agent.patient_profile import PatientProfile
 from ai_agent.react import ReActStep
-from ai_agent.tools import bmi_calc, condition_suggest, drug_info
+from ai_agent.tools import bmi_calc, bp_category, condition_suggest, drug_info
 
 logger = logging.getLogger(__name__)
 
 # Regex patterns for BMI pre-fetch (module-level to avoid recompiling each call)
 _HEIGHT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*cm", re.I)
 _WEIGHT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*kg", re.I)
+
+# Blood-pressure pattern: systolic/diastolic (e.g. "146/92", "120 / 80")
+_BP_RE = re.compile(r"\b(\d{2,3})\s*/\s*(\d{2,3})\b")
 
 # Drug-info question patterns. Each branch captures the drug-name candidate
 # token. We try multiple shapes so "what is X for", "what's X used for",
@@ -131,12 +134,14 @@ def prefetch_condition_suggest(
         f"  - [{m.get('triage_category', 'general')}] {m.get('title')}: {m.get('url')}"
         for m in matches
     ]
+    url_list = ", ".join(m.get("url", "") for m in matches[:3] if m.get("url"))
     block = (
-        "\n[MedlinePlus results already retrieved "
+        "\n[MedlinePlus matches already retrieved "
         f"(condition_suggest called for chief_complaint={chief!r}).\n"
-        "REQUIRED: cite the top 2-3 results with their URLs when "
-        "answering the patient's symptom question. "
-        "Do NOT call condition_suggest again.\n"
+        "REQUIRED: your reply MUST include the MedlinePlus URL(s) from these "
+        f"results: {url_list}\n"
+        "Do NOT call condition_suggest again. Do NOT omit the URLs — "
+        "citing them is mandatory, not optional.\n"
         + "\n".join(bullets) + "\n]\n"
     )
     step = ReActStep(
@@ -191,6 +196,43 @@ def prefetch_bmi(req: str) -> PrefetchResult:
         observation=bmi_result,
     )
     logger.info(f"[AGENT] pre-computed bmi_calc({height_cm},{weight_kg}) = {bmi_result}")
+    return PrefetchResult(block=block, steps=[step])
+
+
+def prefetch_bp_category(req: str) -> PrefetchResult:
+    """
+    Pre-call `bp_category` when the message contains a blood-pressure reading
+    (e.g. "146/92"). Small models often log the vital without classifying it;
+    pre-computing ensures the category (and its clinical label) is always
+    reported to the patient.
+    """
+    m = _BP_RE.search(req or "")
+    if not m:
+        return PrefetchResult()
+
+    try:
+        sys_val = int(m.group(1))
+        dia_val = int(m.group(2))
+        bp_args = dict(sys=sys_val, dia=dia_val)
+        bp_result = bp_category(**bp_args)
+    except Exception as e:
+        logger.warning(f"[AGENT] pre-fetch bp_category failed: {e}")
+        return PrefetchResult()
+
+    category = bp_result.get("category", "unknown")
+    block = (
+        f"\n[BP classification pre-computed: bp_category(sys={sys_val}, "
+        f"dia={dia_val}) → category={category!r}. "
+        "Report this classification to the user — do NOT compute BP category yourself.]\n"
+    )
+    step = ReActStep(
+        step=0,
+        thought=f"Pre-computing BP category for {sys_val}/{dia_val} mmHg.",
+        tool_name="bp_category",
+        tool_args=bp_args,
+        observation=bp_result,
+    )
+    logger.info(f"[AGENT] pre-computed bp_category({sys_val},{dia_val}) = {bp_result}")
     return PrefetchResult(block=block, steps=[step])
 
 
@@ -269,6 +311,7 @@ def run_prefetches(
     results = [
         prefetch_condition_suggest(req, profile, recent_history_text),
         prefetch_bmi(req),
+        prefetch_bp_category(req),
         prefetch_drug_info(req),
     ]
     return PrefetchResult(

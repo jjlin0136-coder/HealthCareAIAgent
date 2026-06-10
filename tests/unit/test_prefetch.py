@@ -15,6 +15,7 @@ from ai_agent.patient_profile import PatientProfile
 from ai_agent.prefetch import (
     PrefetchResult,
     prefetch_bmi,
+    prefetch_bp_category,
     prefetch_condition_suggest,
     prefetch_drug_info,
     run_prefetches,
@@ -278,6 +279,51 @@ def test_drug_info_brand_name(monkeypatch):
     assert result.steps[0].tool_args == {"query": "tylenol"}
 
 
+# ---------- bp_category pre-fetch ------------------------------------------
+
+def test_bp_hit():
+    """BP reading in message should pre-compute and produce a block + step."""
+    result = prefetch_bp_category("My blood pressure is 146/92 today.")
+    assert result.block != ""
+    assert "bp_category" in result.block
+    assert "146" in result.block and "92" in result.block
+    assert len(result.steps) == 1
+    step = result.steps[0]
+    assert step.tool_name == "bp_category"
+    assert step.tool_args == {"sys": 146, "dia": 92}
+    assert "category" in step.observation
+
+
+def test_bp_miss_no_reading():
+    """Message without a BP reading should return empty result."""
+    result = prefetch_bp_category("I have been feeling dizzy lately.")
+    assert result.block == ""
+    assert result.steps == []
+
+
+def test_bp_miss_no_message():
+    """Empty/None message should return empty result."""
+    assert prefetch_bp_category("").steps == []
+    assert prefetch_bp_category(None).steps == []
+
+
+def test_bp_category_in_block():
+    """Block should state the computed category so model can report it."""
+    result = prefetch_bp_category("BP reading: 120/80.")
+    assert "category=" in result.block
+
+
+def test_bp_swallows_exceptions(monkeypatch):
+    """If bp_category raises, pre-fetch must swallow it and return empty."""
+    def boom(**_):
+        raise RuntimeError("tool error")
+
+    monkeypatch.setattr(prefetch_mod, "bp_category", boom)
+    result = prefetch_bp_category("BP is 130/85.")
+    assert result.block == ""
+    assert result.steps == []
+
+
 # ---------- run_prefetches aggregator ---------------------------------------
 
 def test_run_prefetches_combines(monkeypatch):
@@ -287,18 +333,19 @@ def test_run_prefetches_combines(monkeypatch):
 
     result = run_prefetches(
         req=(
-            "I've had a sore throat for 3 days. Also, BMI for 170cm 72kg? "
-            "And what's ibuprofen for?"
+            "I've had a sore throat for 3 days. BP is 146/92. "
+            "Also, BMI for 170cm 72kg? And what's ibuprofen for?"
         ),
         profile=_profile(),
         recent_history_text="",
     )
-    # All three fired.
+    # All four fired.
     assert "MedlinePlus" in result.block
+    assert "BP classification" in result.block
     assert "BMI pre-computed" in result.block
     assert "FDA drug label" in result.block
     tool_names = {s.tool_name for s in result.steps}
-    assert tool_names == {"condition_suggest", "bmi_calc", "drug_info"}
+    assert tool_names == {"condition_suggest", "bp_category", "bmi_calc", "drug_info"}
 
 
 def test_run_prefetches_all_miss():
