@@ -364,7 +364,7 @@ def keyword_present_unnegated(keyword: str, lowered_text: str) -> bool:
       "I have no chest pain"                           → False
       "I don't have any chest pain"                    → False
       "no fever but I have chest pain"                 → True
-      "no shortness of breath but I have chest pain"   → True (chest pain ungatewd)
+      "no shortness of breath but I have chest pain"   → True (chest pain ungated)
     """
     start = 0
     while True:

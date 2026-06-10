@@ -173,9 +173,13 @@ def npi_search(postal_code: str='', specialty: str='', limit: int = 5):
     if specialty: params["taxonomy_description"] = specialty
     logger.info(f"[TOOL] npi_search params: {params}")
 
-    r = requests.get("https://npiregistry.cms.hhs.gov/api/", params=params, timeout=20)
-    r.raise_for_status()
-    data = r.json().get("results") or []
+    try:
+        r = requests.get("https://npiregistry.cms.hhs.gov/api/", params=params, timeout=20)
+        r.raise_for_status()
+        data = r.json().get("results") or []
+    except Exception as e:
+        logger.warning(f"[TOOL] npi_search failed: {e}")
+        return {"error": str(e), "providers": [], "count": 0}
     providers = []
     for p in data:
         basic = p.get("basic", {})
