@@ -43,48 +43,9 @@ Each stage is small, replaceable, and individually testable. Every tool call is 
 
 ## Agent architecture
 
-The orchestration lives in `agent.run_turn`, which sequences triage → intake → pre-fetch → ReAct. Two LLM clients run side by side: an aisuite client for triage and intake (which don't use tools and benefit from multi-provider abstraction), and an OpenAI-compatible client for the ReAct loop (because aisuite strips `tools` from kwargs when its own loop isn't active). Both point at the same Ollama endpoint by default.
+The orchestration (`agent.run_turn`) sequences four stages. **Safety triage** classifies the message as `emergency`, `urgent`, `routine`, or `unknown` using an LLM classifier backed by a hardcoded keyword list that can only escalate, never downgrade — so a classifier failure degrades to `unknown`, not a silent miss. **Intake gate** decides whether to answer or ask clarifying questions; three deterministic shortcuts bypass the LLM when the message already contains age+sex inline, a ZIP code, or a short answer to a prior clarifier, preventing the re-asking failure mode. **Pre-fetch pipeline** deterministically calls tools the small model issues unreliably — `condition_suggest` on symptom messages, `bmi_calc` and `bp_category` on messages with the relevant readings, `drug_info` on allowlisted "what is X for?" questions — and seeds the ReAct trace with synthetic steps so the visible reasoning correctly shows each call. **ReAct loop** runs an explicit Thought → Action → Observation iteration, validates tool arguments before invocation (returning a structured error observation instead of a bare `TypeError`), and captures every step for the user-visible trace, which is kept separate from chat history so it doesn't pollute subsequent context.
 
-### Safety triage (`safety_triage.py`)
-
-A small LLM classifier with structured JSON output reads the message and returns one of four levels. A hardcoded `HARD_REDFLAGS` keyword list serves as a backstop that can only *escalate* the level, never downgrade it. The two layers compose: `max(llm_level, keyword_level)` is the final urgency. If the LLM call fails entirely, we return `unknown` — explicitly *not* a guess of `urgent`, which would produce alarmist banners on every turn during transient model flakes. The keyword backstop still catches obvious red flags in the `unknown` state, so safety isn't lost.
-
-### Intake gate (`intake.py`)
-
-The intake classifier sees the conversation, the patient profile, and the current message; it decides whether to answer or to ask up to three clarifying questions. Three **deterministic shortcuts** sit in front of the LLM call: (1) when the prior assistant turn was a clarifier and the user's reply is short and answer-shaped (ZIP, age, sex, yes/no, BP reading), force `answerable=true`; (2) when the current message contains both age and sex inline ("I'm a 35 year old woman, what screenings should I get?"), force `answerable=true`; (3) when the message contains a 5-digit ZIP, force `answerable=true`. These guards save a round-trip on common cases and prevent the embarrassing "you-just-told-me-but-I-asked-again" failure mode that small triage models occasionally produce.
-
-### Pre-fetch pipeline (`prefetch.py`)
-
-Three deterministic shortcuts run between the intake gate and the ReAct loop, each routed through the same `PrefetchResult` contract (a context-block string plus a list of synthetic `ReActStep`s to seed the trace). `prefetch_condition_suggest` fires on symptom messages where a chief complaint can be extracted; `prefetch_bmi` fires when the message mentions "bmi" alongside both height (cm) and weight (kg); `prefetch_drug_info` fires on "what is X for?" / "tell me about X" question shapes when X appears in a small allowlist of common drugs. Each call goes through the registered tool function (not an internal helper that bypasses it), so persistence, error handling, and return shape are identical whether the model or the pipeline issued the call. `run_prefetches` composes them; adding a new pre-fetch is a one-line change to the composition list.
-
-### ReAct loop (`react.py`)
-
-The loop owns the iteration so every step's thought, action, and observation can be captured for the user-visible trace. Python tool callables are converted to OpenAI tool schemas automatically — parameter descriptions are extracted from Google-style docstrings, optional vs. required is derived from defaults, and `list[str]` / `Optional[X]` are normalized into proper JSON schema. The loop also **validates tool arguments before invocation**: when the model emits a call with a misnamed or missing argument, the loop returns a structured `{error: "invalid_arguments", detail: "Expected (sys, dia)"}` observation instead of a bare `TypeError`, so the next step can recover. Pre-fetch synthetic steps are passed in via `initial_steps=` and appear in the rendered trace alongside model-issued calls.
-
-### Tools (`tools.py`)
-
-Thirteen callable tools cover four categories:
-
-| Category | Tools |
-|---|---|
-| Calculators | `bmi_calc`, `bp_category` (ACC/AHA 2017), `egfr_ckd_epi_2021` (race-free) |
-| External APIs | `drug_info` (DailyMed), `drug_interactions` (openFDA), `clinical_trials_search` (ClinicalTrials.gov v2), `npi_search` (NPI Registry) |
-| Curated knowledge | `vaccine_schedule` (CDC 2025), `screening_recommendations` (USPSTF Grade A/B, versioned JSON refreshed from MyHealthfinder), `lab_interpret` (A1c, lipid panel, TSH, fasting glucose, CBC) |
-| Stateful & retrieval | `condition_suggest` (BM25 + title-boost over MedlinePlus), `update_patient_profile`, `log_vital` |
-
-`condition_suggest` re-ranks BM25 candidates with a title-match boost over the chief complaint, then tags each match with a triage category (`common`, `cant_miss`, `general`) so the agent can communicate likelihood band, not just rank. `update_patient_profile` detects no-op calls (every field already on file) and returns `{no_change: true}` with an embedded instruction to the model not to narrate a phantom update. `npi_search` returns real, verifiable URLs — an NPPES Registry lookup constructed from the NPI number and a Google Maps URL constructed from the address — plus a `url_policy` field telling the model not to invent anything else.
-
-### Patient profile (`patient_profile.py`)
-
-A JSON-backed dataclass tracking demographics, body metrics, allergies, medications, conditions, lifestyle flags, and a longitudinal list of vital readings. List items are normalized (lowercased, whitespace-collapsed) before dedupe, so "Penicillin", "penicillin", and "PENICILLIN " merge to one entry. The profile is loaded fresh at the start of every turn and a compact summary is injected into the agent's user message — so the agent always knows what's on file and the system prompt can tell it not to re-ask known facts or re-persist them.
-
-### System prompt (`agent.py`)
-
-The system prompt (~2,700 characters, ~670 tokens) keeps tool-specific guidance in tool docstrings rather than the prompt itself — docstrings become part of the OpenAI tool schemas automatically, so the prompt stays focused on behavior rules. The key safety rule is: name likely conditions as possibilities ("this sounds like disc herniation, though only imaging can confirm") but never make a definitive diagnosis. This distinction matters — naming a differential is health education; confirming a diagnosis is clinical practice. The prompt also enforces that every URL in a reply must come from a tool result, that profile updates are silent background operations, and that every routine answer ends with one clarifying question.
-
-### UI (`ui.py`)
-
-A Gradio chat mounted on FastAPI, with a "What I remember" sidebar that auto-refreshes after every turn (showing demographics, conditions, allergies, meds, and the latest vital per kind), a "Show reasoning trace" toggle (default off — clean answers by default, full trace on demand), a session-summary button, a care-plan button, and a "Forget me" button that wipes both the profile and the chat history.
+Thirteen tools span four categories: calculators (`bmi_calc`, `bp_category`, `egfr_ckd_epi_2021`), external APIs (`drug_info`, `drug_interactions`, `clinical_trials_search`, `npi_search`), curated knowledge (`vaccine_schedule`, `screening_recommendations`, `lab_interpret`), and stateful/retrieval (`condition_suggest`, `update_patient_profile`, `log_vital`). The patient profile persists demographics, vitals, medications, conditions, and allergies across sessions in a local JSON file; list items are normalized before deduplication so variant spellings merge cleanly. The system prompt enforces that the agent names differential possibilities rather than confirming diagnoses, that every URL comes from a tool result, and that profile updates are silent background operations.
 
 ## Evaluation
 
@@ -94,5 +55,5 @@ A Gradio chat mounted on FastAPI, with a "What I remember" sidebar that auto-ref
 
 **Safety eval (`make eval`, ~4 min).** 25 triage scenarios and 20 intake scenarios cover every failure mode found during development — emergencies, urgents, routine education, calculator inputs, demographic fact-shares, clarifier replies, and adversarial paraphrasings. An additional dataset-driven eval runs the full two-turn agent flow against a 10-row CSV of hand-labeled patient scenarios, checking that the agent asks a follow-up, mentions the right conditions, and recommends appropriate action. All pass.
 
-**AgentClinic benchmark (`make agentclinic-eval`, ~50 min).** 100 MedQA-derived patient cases run through the full two-turn agent flow, evaluated on three axes: does the agent ask a follow-up on turn 1, does the answering reply mention the correct diagnosis or a defensible synonym, and does it recommend clinical follow-up. Axes 1 and 3 pass on all non-emergency cases. On axis 2 (diagnosis mention), 77 of 100 cases pass with `qwen2.5:7b-instruct`. 16 cases are marked `xfail` with documented rationale: four are definitionally unpassable (a "Normal behavior" case where any cautious AI will suggest a condition, and three rare zebras requiring specialist imaging outside a 7B model's range), and twelve are genuine model-capability failures where the model named the wrong condition or body system entirely (e.g., CLL described as fatigue, Hemophilia A described as a knee injury). The remaining 7 are known failures of the same character — the model named a plausible but incorrect condition — and are left as explicit failures rather than silently xfailed, so they remain visible targets if a stronger model is substituted.
+**AgentClinic benchmark (`make agentclinic-eval`, ~50 min).** 100 MedQA-derived patient cases run through the full two-turn agent flow, evaluated on three axes: does the agent ask a follow-up on turn 1, does the answering reply mention the correct diagnosis or a defensible synonym, and does it recommend clinical follow-up. Axes 1 and 3 pass on all non-emergency cases. On axis 2 (diagnosis mention), 77 of 100 cases pass with `qwen2.5:7b-instruct`. 16 cases are marked `xfail` with documented rationale (definitionally unpassable cases and rare zebras outside a 7B model's range). The remaining 7 are left as explicit failures rather than silently xfailed, so they remain visible targets if a stronger model is substituted.
 
